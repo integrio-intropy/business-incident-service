@@ -1,3 +1,4 @@
+{{- $subscriber := include "business-incident-service.subscriber" . -}}
 apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
@@ -26,7 +27,9 @@ spec:
   pubsubname: {{ .Values.dapr.internalPubSub.name | quote }}
 scopes:
   - {{ include "business-incident-service.fullname" . }}
+{{- if eq $subscriber "notifications" }}
 ---
+# The subscriber is the notification queue: an integration reads it.
 apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
@@ -56,6 +59,24 @@ spec:
       value: /outbox/process
 scopes:
   - {{ include "business-incident-service.fullname" . }}
+{{- else }}
+---
+# The subscriber is the webhook: queued deliveries are sent from here.
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: {{ include "business-incident-service.fullname" . }}-webhook-cron
+spec:
+  type: bindings.cron
+  version: v1
+  metadata:
+    - name: schedule
+      value: {{ .Values.webhook.schedule | quote }}
+    - name: route
+      value: /outbox/webhook
+scopes:
+  - {{ include "business-incident-service.fullname" . }}
+{{- end }}
 ---
 apiVersion: dapr.io/v1alpha1
 kind: Component
