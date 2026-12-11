@@ -27,3 +27,18 @@ spec:
       value: /outbox/purge
 scopes:
   - business-incident-service
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: webhook-cron
+spec:
+  type: bindings.cron
+  version: v1
+  metadata:
+    - name: schedule
+      value: "@every 10s"
+    - name: route
+      value: /outbox/webhook
+scopes:
+  - business-incident-service

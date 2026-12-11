@@ -4,6 +4,7 @@ using Dapr.Client;
 using Intropy.BusinessIncidentService.Configuration;
 using Intropy.BusinessIncidentService.Database;
 using Intropy.BusinessIncidentService.Domain;
+using Intropy.BusinessIncidentService.Webhooks;
 using Intropy.Contracts.BusinessIncidentService;
 using Microsoft.Extensions.Options;
 
@@ -14,6 +15,11 @@ public static class OutboxEndpoints
     private const int OutboxBatchSize = 100;
     private static readonly TimeSpan ClaimTimeOut = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan PurgeRetention = TimeSpan.FromDays(7);
+
+    // A batch gone wrong can be tens of thousands of incidents: each run of the webhook cron keeps
+    // claiming while there is work, for at most this long, a few deliveries at a time.
+    private static readonly TimeSpan WebhookRunBudget = TimeSpan.FromSeconds(20);
+    private const int WebhookConcurrency = 8;
     private static readonly CloudEventFormatter CloudEventFormatter = new JsonEventFormatter();
 
     private static readonly Dictionary<string, string> EventTypeMap = new()
@@ -44,8 +50,8 @@ public static class OutboxEndpoints
                         try
                         {
                             await dapr.PublishByteEventAsync(
-                                config.NotificationPubSubName,
-                                config.NotificationTopicName,
+                                config.NotificationPubSubName!,
+                                config.NotificationTopicName!,
                                 bytes,
                                 "application/cloudevents+json");
 
@@ -63,6 +69,63 @@ public static class OutboxEndpoints
                     }
 
                     return Results.Ok();
+                })
+            .ExcludeFromDescription()
+            .RequireHost($"*:{Ports.Internal}");
+
+        endpoints.MapPost("/outbox/webhook",
+                async (IncidentRepository repository,
+                    WebhookSender sender,
+                    TimeProvider time,
+                    ILogger<Program> logger,
+                    CancellationToken ct) =>
+                {
+                    var started = time.GetTimestamp();
+                    int delivered = 0, deferred = 0, rejected = 0;
+
+                    while (time.GetElapsedTime(started) < WebhookRunBudget)
+                    {
+                        var batch = await repository.ClaimWebhookBatch(OutboxBatchSize, ClaimTimeOut, ct);
+                        if (batch.Count == 0)
+                            break;
+
+                        await Parallel.ForEachAsync(batch,
+                            new ParallelOptions { MaxDegreeOfParallelism = WebhookConcurrency, CancellationToken = ct },
+                            async (delivery, token) =>
+                            {
+                                var result = await sender.Send(delivery.Id.ToString(), delivery.Payload, token);
+                                switch (result.Outcome)
+                                {
+                                    case DeliveryOutcome.Delivered:
+                                        await repository.MarkOutboxEventPublished(delivery.Id, token);
+                                        Interlocked.Increment(ref delivered);
+                                        break;
+                                    case DeliveryOutcome.Rejected:
+                                        logger.LogError(
+                                            "Subscriber refused webhook {outbox.id} for incident {business_incident.id}: {error}",
+                                            delivery.Id, delivery.IncidentId, result.Error);
+                                        await repository.MarkOutboxEventFailed(delivery.Id, result.Error, token);
+                                        Interlocked.Increment(ref rejected);
+                                        break;
+                                    default:
+                                        var notBefore = time.GetUtcNow() + WebhookSender.Backoff(delivery.AttemptCount);
+                                        logger.LogWarning(
+                                            "Webhook {outbox.id} for incident {business_incident.id} not delivered " +
+                                            "(attempt {attempt}), trying again after {not_before}: {error}",
+                                            delivery.Id, delivery.IncidentId, delivery.AttemptCount, notBefore, result.Error);
+                                        await repository.DeferOutboxEvent(delivery.Id, notBefore, result.Error, token);
+                                        Interlocked.Increment(ref deferred);
+                                        break;
+                                }
+                            });
+                    }
+
+                    if (delivered + deferred + rejected > 0)
+                        logger.LogInformation(
+                            "Webhook: {delivered} delivered, {deferred} to try again, {rejected} refused",
+                            delivered, deferred, rejected);
+
+                    return Results.Ok(new { delivered, deferred, rejected });
                 })
             .ExcludeFromDescription()
             .RequireHost($"*:{Ports.Internal}");

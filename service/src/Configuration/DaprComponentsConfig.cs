@@ -8,8 +8,7 @@ public class DaprComponentsConfig
     public required string InternalPubSubName { get; set; }
     [Required]
     public required string InternalTopicName { get; set; }
-    [Required]
-    public required string NotificationPubSubName { get; set; }
-    [Required]
-    public required string NotificationTopicName { get; set; }
+    // Required only when the notification queue is the subscriber (Program validates it).
+    public string? NotificationPubSubName { get; set; }
+    public string? NotificationTopicName { get; set; }
 }

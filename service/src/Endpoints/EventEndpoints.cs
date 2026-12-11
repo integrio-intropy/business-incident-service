@@ -16,18 +16,17 @@ namespace Intropy.BusinessIncidentService.Endpoints;
 
 public static class EventEndpoints
 {
-    private static readonly CloudEventAttribute BatchIdAttribute =
-        CloudEventAttribute.CreateExtension("batchid", CloudEventAttributeType.String);
-
-    private static readonly JsonEventFormatter Formatter = new();
-
     public static IEndpointRouteBuilder MapEventEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/events",
-                async (CloudEvent cloudEvent,
+                async (HttpRequest request,
                     [FromServices] DaprClient dapr,
                     [FromServices] IOptions<DaprComponentsConfig> daprConfig) =>
                 {
+                    var (cloudEvent, error) = await CloudEventReader.Read(request);
+                    if (cloudEvent == null)
+                        return Results.Problem(detail: error, statusCode: 400);
+
                     var activity = Activity.Current;
 
                     if (cloudEvent.Type != EventTypes.Triggered && cloudEvent.Type != EventTypes.Resolved)
@@ -39,7 +38,7 @@ public static class EventEndpoints
 
                     var config = daprConfig.Value;
 
-                    var bytes = Formatter.EncodeStructuredModeMessage(cloudEvent, out _);
+                    var bytes = CloudEventReader.Formatter.EncodeStructuredModeMessage(cloudEvent, out _);
                     await dapr.PublishByteEventAsync(config.InternalPubSubName, config.InternalTopicName, bytes,
                         "application/cloudevents+json");
 
@@ -53,10 +52,14 @@ public static class EventEndpoints
             .RequireHost($"*:{Ports.Internal}");
 
         endpoints.MapPost("/events/subscribe/triggered",
-            async (CloudEvent cloudEvent,
+            async (HttpRequest request,
                 IncidentRepository repository,
                 ILogger<Program> logger) =>
             {
+                var (cloudEvent, error) = await CloudEventReader.Read(request);
+                if (cloudEvent == null)
+                    return Results.Problem(detail: error, statusCode: 400);
+
                 var rawSource = cloudEvent.Source?.ToString()
                                ?? throw new InvalidOperationException("CloudEvent source is required");
 
@@ -72,11 +75,12 @@ public static class EventEndpoints
                     return Results.Problem(detail: "data.description is required", statusCode: 400);
 
                 var command = new TriggeredCommand(
-                    Source: source,
+                    Customer: source.Customer,
+                    Source: source.Component,
                     CeId: cloudEvent.Id!,
                     Subject: cloudEvent.Subject!,
                     Time: cloudEvent.Time!.Value,
-                    BatchId: cloudEvent[BatchIdAttribute] as string,
+                    BatchId: CloudEventReader.BatchId(cloudEvent),
                     Description: data.Description,
                     Context: data.Context);
 
@@ -84,9 +88,9 @@ public static class EventEndpoints
 
                 logger.LogInformation(
                     wasInserted
-                        ? "Created incident {id} for {source}:{ceId}"
-                        : "Retried incident {id} for {source}:{ceId}",
-                    id, source, cloudEvent.Id);
+                        ? "Created incident {id} for {customer}:{source}:{ceId}"
+                        : "Retried incident {id} for {customer}:{source}:{ceId}",
+                    id, source.Customer, source.Component, cloudEvent.Id);
 
                 return Results.Ok();
             })
@@ -95,15 +99,21 @@ public static class EventEndpoints
             .RequireHost($"*:{Ports.Internal}");
 
         endpoints.MapPost("/events/subscribe/resolved",
-            async (CloudEvent cloudEvent,
+            async (HttpRequest request,
                 IncidentRepository repository,
                 ILogger<Program> logger) =>
             {
+                var (cloudEvent, error) = await CloudEventReader.Read(request);
+                if (cloudEvent == null)
+                    return Results.Problem(detail: error, statusCode: 400);
+
                 var rawSource = cloudEvent.Source?.ToString()
                                ?? throw new InvalidOperationException("CloudEvent source is required");
 
+                var source = SourceParser.Parse(rawSource);
                 var command = new ResolvedCommand(
-                    Source: SourceParser.Parse(rawSource),
+                    Customer: source.Customer,
+                    Source: source.Component,
                     CeId: cloudEvent.Id!,
                     Time: cloudEvent.Time!.Value);
 
@@ -111,8 +121,8 @@ public static class EventEndpoints
 
                 if (!resolved)
                     logger.LogInformation(
-                        "No open incident found for {source}:{ceId} — already resolved or never existed",
-                        command.Source, cloudEvent.Id);
+                        "No open incident found for {customer}:{source}:{ceId} — already resolved or never existed",
+                        command.Customer, command.Source, cloudEvent.Id);
 
                 return Results.Ok();
             })

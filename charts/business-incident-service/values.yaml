@@ -137,6 +137,25 @@ migration:
       name: ""
       key: ""
 
+# Who receives the incidents: one subscriber per install, and only that one is fed.
+#   notifications: the Dapr notification queue (dapr.notificationPubSub), read by an
+#                  integration that passes them on, to a ticket system such as Jira.
+#   webhook:       a signed webhook with the whole incident (webhook below): Pharos, for
+#                  customers who buy ops from us.
+subscriber: notifications
+
+# Used when subscriber is webhook. Signed with Standard Webhooks and a shared secret
+# (in Pharos, SD_BUSINESS_INCIDENTS_SECRET).
+webhook:
+  url: ""
+  # The secret itself, or better an existing Secret holding it.
+  secret: ""
+  existingSecret:
+    name: ""
+    key: ""
+  # How often queued deliveries are sent. Each run sends while there is work, for up to 20 s.
+  schedule: "@every 10s"
+
 dapr:
   appPort: 8081
   internalPubSub:

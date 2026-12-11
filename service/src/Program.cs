@@ -4,6 +4,7 @@ using Intropy.BusinessIncidentService.Database;
 using Intropy.BusinessIncidentService.Endpoints;
 using Intropy.BusinessIncidentService.Health;
 using Intropy.BusinessIncidentService.Telemetry;
+using Intropy.BusinessIncidentService.Webhooks;
 using Intropy.Telemetry.AspNetCore;
 
 DefaultTypeMap.MatchNamesWithUnderscores = true;
@@ -44,6 +45,27 @@ builder.Services.AddOptions<DaprComponentsConfig>()
     .Bind(builder.Configuration.GetSection("DaprComponentsConfig"))
     .ValidateDataAnnotations()
     .ValidateOnStart();
+
+var subscriberSection = builder.Configuration.GetSection(SubscriberOptions.Section);
+builder.Services.AddOptions<SubscriberOptions>()
+    .Bind(subscriberSection)
+    .Validate(o => o.UsesNotifications || o.UsesWebhook,
+        $"{SubscriberOptions.Section}:Type must be {SubscriberTypes.Notifications} or {SubscriberTypes.Webhook}")
+    .Validate(o => !o.UsesWebhook || Uri.TryCreate(o.Webhook.Url, UriKind.Absolute, out _),
+        $"{SubscriberOptions.Section}:Webhook:Url must be an absolute URL when the subscriber is the webhook")
+    .Validate(o => !o.UsesWebhook || !string.IsNullOrWhiteSpace(o.Webhook.Secret),
+        $"{SubscriberOptions.Section}:Webhook:Secret is required when the subscriber is the webhook")
+    .ValidateOnStart();
+builder.Services.AddOptions<DaprComponentsConfig>()
+    .Validate<Microsoft.Extensions.Options.IOptions<SubscriberOptions>>(
+        (dapr, subscriber) => !subscriber.Value.UsesNotifications
+                              || (!string.IsNullOrWhiteSpace(dapr.NotificationPubSubName)
+                                  && !string.IsNullOrWhiteSpace(dapr.NotificationTopicName)),
+        "DaprComponentsConfig:NotificationPubSubName and :NotificationTopicName are required " +
+        "when the subscriber is the notification queue");
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHttpClient<WebhookSender>(WebhookSender.HttpClientName, (sp, http) =>
+    http.Timeout = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SubscriberOptions>>().Value.Webhook.Timeout);
 
 var app = builder.Build();
 

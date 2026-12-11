@@ -4,6 +4,9 @@ public sealed record BusinessIncident
 {
     public Guid Id { get; init; }
     public Guid? PreviousId { get; init; }
+    /// <summary>The customer segment of the source URN.</summary>
+    public required string Customer { get; init; }
+    /// <summary>The component segment of the source URN.</summary>
     public required string Source { get; init; }
     public required string CeId { get; init; }
     public required string Subject { get; init; }

@@ -67,3 +67,13 @@ Create dapr pubsub subscription name
 {{- define "business-incident-service.daprPubSubSubscriptionName" -}}
 {{- printf "%s-subscription" (include "business-incident-service.fullname" .) }}
 {{- end }}
+
+{{/*
+The install's one subscriber: notifications or webhook.
+*/}}
+{{- define "business-incident-service.subscriber" -}}
+{{- if not (has .Values.subscriber (list "notifications" "webhook")) -}}
+{{- fail (printf "subscriber must be notifications or webhook, not %q" .Values.subscriber) -}}
+{{- end -}}
+{{- .Values.subscriber -}}
+{{- end }}

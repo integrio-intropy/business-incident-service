@@ -2,6 +2,7 @@ using System.Net;
 using Intropy.BusinessIncidentService.Configuration;
 using Intropy.BusinessIncidentService.Database;
 using Intropy.BusinessIncidentService.Endpoints;
+using Intropy.BusinessIncidentService.Webhooks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -30,6 +31,8 @@ public class EndpointPortTests : IAsyncLifetime
         // resolved: the middleware below stops the pipeline once routing has picked an endpoint.
         builder.Services.AddSingleton<IncidentRepository>();
         builder.Services.AddDaprClient();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddHttpClient<WebhookSender>();
 
         _app = builder.Build();
         _app.UseRouting();
@@ -69,6 +72,7 @@ public class EndpointPortTests : IAsyncLifetime
         { "POST", "/events/subscribe/triggered" },
         { "POST", "/events/subscribe/resolved" },
         { "POST", "/outbox/process" },
+        { "POST", "/outbox/webhook" },
         { "POST", "/outbox/purge" }
     };
 
