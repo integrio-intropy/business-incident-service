@@ -2,9 +2,16 @@ using System.Text.Json;
 using Dapper;
 using Intropy.BusinessIncidentService.Domain;
 using Intropy.BusinessIncidentService.Models;
+using Intropy.BusinessIncidentService.Webhooks;
 using Npgsql;
 
 namespace Intropy.BusinessIncidentService.Database;
+
+/// <summary>A queued event, claimed for delivery to the install's subscriber.</summary>
+/// <param name="Payload">The incident as it stood after the event; null for rows queued before it was kept.</param>
+/// <param name="AttemptCount">Including the attempt this claim is for.</param>
+public sealed record OutboxEvent(
+    Guid Id, Guid IncidentId, string EventType, DateTimeOffset CreatedAt, string? Payload, int AttemptCount);
 
 public class IncidentRepository(NpgsqlDataSource dataSource)
 {
@@ -59,7 +66,8 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
                 """
                 UPDATE business_incident
                 SET status = @ResolvedStatus::incident_status, resolved_at = @Time, resolved_by = @ResolvedByAuto
-                WHERE source = @Source AND ce_id = @CeId AND status = @OpenStatus::incident_status
+                WHERE source = @Source AND ce_id = @CeId
+                  AND status = @OpenStatus::incident_status
                 RETURNING id
                 """,
                 new
@@ -162,29 +170,73 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
                 new { IncidentId = incidentId }, cancellationToken: ct))).ToList();
     }
 
-    public async Task<List<(Guid id, Guid incidentId, string eventType)>> ClaimOutboxBatch(
+    /// <summary>How many times an event is tried before it is given up.</summary>
+    public const int MaxOutboxAttempts = 10;
+
+    /// <summary>
+    /// Claims the events that are due: not delivered, not out of attempts (given up), past their
+    /// backoff and not claimed by another pod (or the claim timed out). An incident's events go
+    /// out in order, so an event is due only when no older event of its incident is still
+    /// pending, whether claimed, backing off or due itself. A batch therefore holds at most one event per
+    /// incident, and its events can be sent at the same time.
+    /// </summary>
+    public async Task<List<OutboxEvent>> ClaimOutboxBatch(
         int batchSize, TimeSpan claimTimeout, CancellationToken ct = default)
     {
         await using var conn = await dataSource.OpenConnectionAsync(ct);
-        return (await conn.QueryAsync<(Guid id, Guid incident_id, string event_type)>(
+        return (await conn.QueryAsync<(Guid id, Guid incident_id, string event_type, DateTimeOffset created_at,
+                string? payload, int attempt_count)>(
             new CommandDefinition(
                 """
                 UPDATE outbox_event
                 SET claimed_at = now(),
                     attempt_count = attempt_count + 1
                 WHERE id IN (
-                    SELECT id FROM outbox_event
-                    WHERE published_at IS NULL
-                      AND attempt_count < 10
-                      AND (claimed_at IS NULL OR claimed_at < now() - @ClaimTimeout::interval)
-                    ORDER BY created_at
+                    SELECT o.id FROM outbox_event o
+                    WHERE o.published_at IS NULL
+                      AND o.attempt_count < @MaxAttempts
+                      AND (o.not_before IS NULL OR o.not_before <= now())
+                      AND (o.claimed_at IS NULL OR o.claimed_at < now() - @ClaimTimeout::interval)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM outbox_event older
+                          WHERE older.incident_id = o.incident_id
+                            AND older.published_at IS NULL
+                            AND older.attempt_count < @MaxAttempts
+                            AND (older.created_at, older.id) < (o.created_at, o.id)
+                      )
+                    ORDER BY o.created_at
                     LIMIT @BatchSize
-                    FOR UPDATE SKIP LOCKED
+                    FOR UPDATE OF o SKIP LOCKED
                 )
-                RETURNING id, incident_id, event_type
+                RETURNING id, incident_id, event_type, created_at, payload::text, attempt_count
                 """,
-                new { BatchSize = batchSize, ClaimTimeout = claimTimeout },
-                cancellationToken: ct))).ToList();
+                new { BatchSize = batchSize, ClaimTimeout = claimTimeout, MaxAttempts = MaxOutboxAttempts },
+                cancellationToken: ct)))
+            .Select(r => new OutboxEvent(r.id, r.incident_id, r.event_type, r.created_at, r.payload, r.attempt_count))
+            .ToList();
+    }
+
+    /// <summary>Tries a delivery again no sooner than <paramref name="notBefore"/>.</summary>
+    public async Task DeferOutboxEvent(Guid id, DateTimeOffset notBefore, CancellationToken ct = default)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await conn.ExecuteAsync(
+            new CommandDefinition(
+                "UPDATE outbox_event SET claimed_at = NULL, not_before = @NotBefore WHERE id = @Id",
+                new { Id = id, NotBefore = notBefore }, cancellationToken: ct));
+    }
+
+    /// <summary>
+    /// Gives a delivery up for good: refused, or out of attempts. Its attempts are used up, so it
+    /// is never tried again and the incident's later events go on. Why is in the log.
+    /// </summary>
+    public async Task GiveUpOutboxEvent(Guid id, CancellationToken ct = default)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await conn.ExecuteAsync(
+            new CommandDefinition(
+                "UPDATE outbox_event SET claimed_at = NULL, attempt_count = @MaxAttempts WHERE id = @Id",
+                new { Id = id, MaxAttempts = MaxOutboxAttempts }, cancellationToken: ct));
     }
 
     public async Task MarkOutboxEventPublished(Guid id, CancellationToken ct = default)
@@ -193,15 +245,6 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
         await conn.ExecuteAsync(
             new CommandDefinition(
                 "UPDATE outbox_event SET published_at = now() WHERE id = @Id",
-                new { Id = id }, cancellationToken: ct));
-    }
-
-    public async Task ReleaseOutboxClaim(Guid id, CancellationToken ct = default)
-    {
-        await using var conn = await dataSource.OpenConnectionAsync(ct);
-        await conn.ExecuteAsync(
-            new CommandDefinition(
-                "UPDATE outbox_event SET claimed_at = NULL WHERE id = @Id",
                 new { Id = id }, cancellationToken: ct));
     }
 
@@ -223,7 +266,8 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
             new CommandDefinition(
                 """
                 SELECT id FROM business_incident
-                WHERE source = @Source AND ce_id = @CeId AND status = @ResolvedStatus::incident_status
+                WHERE source = @Source AND ce_id = @CeId
+                  AND status = @ResolvedStatus::incident_status
                 ORDER BY resolved_at DESC
                 LIMIT 1
                 """,
@@ -243,7 +287,7 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
             await InsertIncidentEvent(conn, tx, id, IncidentEventTypes.Recurred, metadata, cmd.Time, ct);
         }
 
-        await InsertOutboxEvent(conn, tx, id, IncidentEventTypes.Triggered, ct);
+        await QueueOutboxEvent(conn, tx, id, IncidentEventTypes.Triggered, cmd.Time, ct);
     }
 
     private static async Task WriteRetryEvents(
@@ -252,7 +296,7 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
     {
         var metadata = JsonSerializer.Serialize(new RetriedMetadata(cmd.Time));
         await InsertIncidentEvent(conn, tx, id, IncidentEventTypes.Retried, metadata, cmd.Time, ct);
-        await InsertOutboxEvent(conn, tx, id, IncidentEventTypes.Retried, ct);
+        await QueueOutboxEvent(conn, tx, id, IncidentEventTypes.Retried, cmd.Time, ct);
     }
 
     private static async Task WriteResolveEvents(
@@ -260,7 +304,37 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
         Guid id, string eventType, string? metadata, DateTimeOffset time, CancellationToken ct)
     {
         await InsertIncidentEvent(conn, tx, id, eventType, metadata, time, ct);
-        await InsertOutboxEvent(conn, tx, id, eventType, ct);
+        await QueueOutboxEvent(conn, tx, id, eventType, time, ct);
+    }
+
+    /// <summary>
+    /// Queues the event for the install's subscriber, in the event's own transaction, with the
+    /// incident as it stands now: whichever subscriber reads it later gets what happened then.
+    /// </summary>
+    /// <remarks>
+    /// created_at is the clock when the row is written, not when the transaction began. Every
+    /// caller has written the incident's row first, which holds the row's lock until commit,
+    /// so one incident's events get their created_at in the order they commit.
+    /// </remarks>
+    private static async Task QueueOutboxEvent(
+        NpgsqlConnection conn, NpgsqlTransaction tx,
+        Guid incidentId, string eventType, DateTimeOffset occurredAt, CancellationToken ct)
+    {
+        var incident = await conn.QuerySingleAsync<BusinessIncident>(
+            new CommandDefinition(
+                "SELECT * FROM business_incident WHERE id = @Id",
+                new { Id = incidentId }, transaction: tx, cancellationToken: ct));
+
+        var payload = IncidentWebhookPayload.From(eventType, occurredAt, incident).ToJson();
+
+        await conn.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO outbox_event (incident_id, event_type, payload, created_at)
+                VALUES (@IncidentId, @EventType, @Payload::jsonb, clock_timestamp())
+                """,
+                new { IncidentId = incidentId, EventType = eventType, Payload = payload },
+                transaction: tx, cancellationToken: ct));
     }
 
     private static async Task InsertIncidentEvent(
@@ -274,20 +348,6 @@ public class IncidentRepository(NpgsqlDataSource dataSource)
                 VALUES (@IncidentId, @EventType, @Metadata::jsonb, @OccurredAt)
                 """,
                 new { IncidentId = incidentId, EventType = eventType, Metadata = metadata, OccurredAt = occurredAt },
-                transaction: tx, cancellationToken: ct));
-    }
-
-    private static async Task InsertOutboxEvent(
-        NpgsqlConnection conn, NpgsqlTransaction tx,
-        Guid incidentId, string eventType, CancellationToken ct)
-    {
-        await conn.ExecuteAsync(
-            new CommandDefinition(
-                """
-                INSERT INTO outbox_event (incident_id, event_type)
-                VALUES (@IncidentId, @EventType)
-                """,
-                new { IncidentId = incidentId, EventType = eventType },
                 transaction: tx, cancellationToken: ct));
     }
 

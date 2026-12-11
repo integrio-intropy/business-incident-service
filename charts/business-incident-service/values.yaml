@@ -137,6 +137,27 @@ migration:
       name: ""
       key: ""
 
+# Who receives the incidents: one subscriber per install, and only that one is fed.
+#   notifications: the Dapr notification queue (dapr.notificationPubSub), read by an
+#                  integration that passes them on, to a ticket system such as Jira.
+#   webhook:       a signed webhook with the whole incident (webhook below), for an
+#                  incident management system such as a service desk.
+subscriber: notifications
+
+outbox:
+  # How often the outbox is sent to the subscriber. Each run sends while there is work, for up to 20 s.
+  schedule: "@every 10s"
+
+# Used when subscriber is webhook. Signed with Standard Webhooks. The URL and the secret are
+# the organization's own at the subscriber: they are what tells it whose incidents these are.
+webhook:
+  url: ""
+  # The secret itself, or better an existing Secret holding it.
+  secret: ""
+  existingSecret:
+    name: ""
+    key: ""
+
 dapr:
   appPort: 8081
   internalPubSub:

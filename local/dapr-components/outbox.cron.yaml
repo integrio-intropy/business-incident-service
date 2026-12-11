@@ -7,7 +7,7 @@ spec:
   version: v1
   metadata:
     - name: schedule
-      value: "@every 30s"
+      value: "@every 10s"
     - name: route
       value: /outbox/process
 scopes:

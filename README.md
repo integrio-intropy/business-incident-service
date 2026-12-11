@@ -5,7 +5,7 @@ A service for ingesting, deduplicating, and distributing business incident event
 This repository contains:
 
 - **`client/`** — `Intropy.BusinessIncidentService.Client` NuGet package for triggering and resolving incidents via Dapr service invocation.
-- **`service/`** — The ASP.NET Core service that receives CloudEvents, persists incidents to PostgreSQL, and republishes them.
+- **`service/`** — The ASP.NET Core service that receives CloudEvents, persists incidents to PostgreSQL, and passes them on to the install's one subscriber (see [Who receives the incidents](#who-receives-the-incidents)).
 - **`charts/`** — Helm chart for deploying the service.
 - **`migrations/`** — Database migrations, applied by the migrate image as an init container before the service starts.
 - **`local/`** — Docker Compose stack for running the service locally.
@@ -52,20 +52,39 @@ public class MyService(BusinessIncidentServiceClient client)
 {
     public Task TriggerIncident() =>
         client.Trigger(
-            source: new Uri("urn:myservice"),
+            source: new Uri("urn:entrovia:order-importer"),
             subject: "order-processing",
-            id: "unique-event-id",
-            data: new BusinessIncidentData { Description = "Payment failed" },
-            batchId: null);
+            id: "order-88231",
+            data: new BusinessIncidentData
+            {
+                Description = "Order 88231 was rejected by Dynamics 365: unknown item 4711.",
+                Context = new() { ["OrderNo"] = "88231", ["ItemNo"] = "4711" }
+            },
+            batchId: "run-2026-11-22T14:00");
 
     public Task ResolveIncident() =>
         client.Resolve(
-            source: new Uri("urn:myservice"),
+            source: new Uri("urn:entrovia:order-importer"),
             subject: "order-processing",
-            id: "unique-event-id",
-            batchId: null);
+            id: "order-88231",
+            batchId: "run-2026-11-22T14:00");
 }
 ```
+
+### What to send
+
+- **`source`** is `urn:<organization>:<component>`: the organization's key and the component that
+  failed. Only the component is kept: an install serves one organization, and the subscriber knows
+  which from its own setup. An incident is identified by component and `id`, so the same `id`
+  again while it is open is a retry, and again after it was resolved, a new incident that
+  recurs the previous one.
+- **`subject`** names the kind of failure, the same way every time (`order-processing`,
+  `invoice-booking`), not the individual item, so the subscriber can group incidents on it.
+- **`batchId`** is the same for every incident of one run (`run-2026-11-22T14:00`). A
+  subscriber can then treat a batch gone wrong as one case, not thousands. Leave it `null`
+  only when there is no run.
+- **`data.context`** holds key/value facts about the failure (`OrderNo`), passed on as they
+  are.
 
 ### API surface
 
@@ -96,6 +115,99 @@ docker compose -f local/compose.yaml up --build
 This starts the service, Dapr sidecar, RabbitMQ, PostgreSQL, migrations, and an `otel-lgtm` stack on `localhost:3000`.
 
 The default Postgres connection string in `service/src/appsettings.json` uses `Password=password` for local development only. Override `ConnectionStrings__Postgres` in production deployments.
+
+## Who receives the incidents
+
+An install has **one subscriber**, chosen with `Subscriber:Type` (`subscriber` in the chart).
+Only that one is fed, so nothing piles up in a queue nobody reads.
+
+| `subscriber` | Who | How |
+| ------------ | --- | --- |
+| `notifications` (default) | An integration that passes incidents on, to a ticket system such as Jira. | Thin CloudEvents on the Dapr notification queue (`dapr.notificationPubSub`), with the incident ID as subject; the integration reads the incident from the query API. |
+| `webhook` | An incident management system that takes webhooks, such as a service desk. | The [webhook](#the-webhook) below, with the whole incident in every delivery. |
+
+Each event is queued in the transaction that records it (`outbox_event`), with the incident as
+it stood after the event, and a Dapr cron (`/outbox/process`, every 10 s) sends what is queued
+to the subscriber, whichever it is. An incident's events go out one at a time, in the order
+they happened: an event waits while an older one of the same incident is still being sent or
+waiting to be tried again. Events that can't be delivered are tried again after 30 s, doubling
+to an hour, 10 attempts in all (about three hours), and then given up (the outbox row's
+`attempt_count` is 10, and the reason is in the log); the incident's later events go on.
+
+After a switch of subscriber, what is still queued goes to the new one.
+
+| Setting | Chart value | |
+| ------- | ----------- | - |
+| `Subscriber__Type` | `subscriber` | `notifications` or `webhook`. |
+| `DaprComponentsConfig__NotificationPubSubName`, `__NotificationTopicName` | `dapr.notificationPubSub` | Required for `notifications`. |
+| `Subscriber__Webhook__Url` | `webhook.url` | Required for `webhook`. The organization's own address at the subscriber. |
+| `Subscriber__Webhook__Secret` | `webhook.existingSecret` or `webhook.secret` | Required for `webhook`. The organization's own secret at the subscriber. |
+| | `outbox.schedule` | How often the outbox is sent, `@every 10s`. |
+
+## The webhook
+
+Every lifecycle event is posted to the subscriber's URL, signed:
+
+```
+POST <webhook.url>
+Content-Type: application/json
+webhook-id: <unique per delivery; every attempt of the same delivery reuses it>
+webhook-timestamp: <unix seconds>
+webhook-signature: v1,<base64 HMAC-SHA256 over "<webhook-id>.<webhook-timestamp>.<body>">
+```
+
+The signature is [Standard Webhooks](https://www.standardwebhooks.com/), keyed with the
+secret's own UTF-8 bytes.
+
+The body doesn't say whose incident it is. An install serves one organization, and is given
+that organization's own URL and secret: the URL says whose incidents they are, and the
+signature proves it, since no other install has the secret.
+
+```json
+{
+  "type": "triggered",
+  "occurredAt": "2026-11-22T14:05:00+00:00",
+  "incident": {
+    "id": "0b7d6c1e-4f9a-4e43-9f3c-2a0c6f6f5d11",
+    "previousId": null,
+    "component": "order-importer",
+    "ceId": "order-88231",
+    "subject": "order-processing",
+    "description": "Order 88231 was rejected by Dynamics 365: unknown item 4711.",
+    "context": { "OrderNo": "88231", "ItemNo": "4711" },
+    "batchId": "run-2026-11-22T14:00",
+    "status": "open",
+    "retryCount": 0,
+    "triggeredAt": "2026-11-22T14:05:00+00:00",
+    "lastRetriedAt": null,
+    "resolvedAt": null,
+    "resolvedBy": null
+  }
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `type` | `triggered`; `retried` (the same failure again while open); `resolved` (automatically or manually, told apart by `resolvedBy`: `auto`, `manual`); `recurred` (again after it was resolved: a new incident naming the previous one in `previousId`). |
+| `occurredAt` | When the event happened. |
+| `incident` | The incident as it stood after the event, never read again at sending, so a late delivery still says what happened then (except for events queued before the service kept it with them: those carry the incident as it is when sent). `component` is the last part of the source `urn:<organization>:<component>`. |
+
+What the service does with the answer:
+
+| Answer | |
+| ------ | - |
+| `2xx` | Delivered. |
+| `400` | Refused for good, never tried again (the outbox row's `attempt_count` is set to 10, and the reason is in the log): the subscriber can't read the body. |
+| Anything else, or no answer (`401` too: a wrong URL, secret or clock can be put right) | Tried again with the same `webhook-id`, after 30 s, doubling to an hour, 10 attempts in all (about three hours), then given up. |
+
+Each run of the cron sends while there is work, up to 20 s, 8 at a time, so a batch gone wrong
+(tens of thousands at once) goes out in a run or a few. The 8 are always different incidents:
+one incident's deliveries arrive in order, each only after the one before was answered with a
+`2xx` or given up. A delivery can still arrive more than once (a timeout after the subscriber
+kept it): keep a `webhook-id` once.
+
+Locally, start a receiver on the host, then this stack with
+`SUBSCRIBER=webhook WEBHOOK_URL=http://host.docker.internal:<port>/<path> WEBHOOK_SECRET=<secret>`.
 
 ## Dependency updates
 

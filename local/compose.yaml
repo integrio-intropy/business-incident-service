@@ -21,6 +21,12 @@ services:
       DaprComponentsConfig:NotificationPubSubName: "business-incidents-notifications"
       DaprComponentsConfig:NotificationTopicName: "business-incident-notifications"
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://lgtm:4317"
+      # The one subscriber: notifications (RabbitMQ, as above) or webhook. For a receiver on
+      # the host:
+      #   SUBSCRIBER=webhook WEBHOOK_URL=http://host.docker.internal:<port>/<path> WEBHOOK_SECRET=<secret>
+      Subscriber__Type: "${SUBSCRIBER:-notifications}"
+      Subscriber__Webhook__Url: "${WEBHOOK_URL:-}"
+      Subscriber__Webhook__Secret: "${WEBHOOK_SECRET:-local-development-business-incidents}"
 
   business-incident-service-dapr:
     image: "daprio/daprd:latest"
