@@ -38,29 +38,45 @@ jobs:
           path: ./nupkg
 
   docker:
-    name: Build Docker images
+    name: Build & scan ${{ matrix.image }} image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: service
+            name: business-incident-service
+            context: .
+            file: ./service/Dockerfile
+            ignore-file: service/.trivyignore.yaml
+          - image: migrate
+            name: business-incident-service-migrate
+            context: ./migrations
+            file: ./migrations/Dockerfile
+            ignore-file: migrations/.trivyignore.yaml
     steps:
       - uses: actions/checkout@v6
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build service image
+      - name: Build ${{ matrix.image }} image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: ./service/Dockerfile
-          push: false
-          tags: business-incident-service:ci
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          tags: ${{ matrix.name }}:ci
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
 
-      - name: Build migrate image
-        uses: docker/build-push-action@v6
+      - name: Scan ${{ matrix.image }} image
+        uses: ./.github/actions/trivy-scan
         with:
-          context: ./migrations
-          file: ./migrations/Dockerfile
-          push: false
-          tags: business-incident-service-migrate:ci
+          image-archive: ${{ runner.temp }}/image.tar
+          ignore-file: ${{ matrix.ignore-file }}
+          sarif-category: trivy-${{ matrix.image }}
 
   helm:
     name: Lint Helm chart
