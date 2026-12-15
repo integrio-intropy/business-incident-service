@@ -69,7 +69,8 @@ services:
   migrate:
     build:
       context: ../migrations
-    command: ["-path", "/migrations", "-database", "postgres://postgres:password@postgres:5432/business_incidents?sslmode=disable", "up"]
+    environment:
+      DATABASE_URL: "postgresql://postgres:password@postgres:5432/business_incidents?sslmode=disable"
     depends_on:
       postgres:
         condition: service_healthy
