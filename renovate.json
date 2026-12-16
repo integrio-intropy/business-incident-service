@@ -1,6 +1,126 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Weekly dependency updates. The commit type of each update decides whether the weekly auto-release may ship it: fix(deps) ships, chore(deps) and ci(deps) do not block, anything else needs an admin.",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigestsToSemver",
+    "customManagers:dockerfileVersions"
+  ],
+  "timezone": "Europe/Stockholm",
+  "schedule": ["* 0-5 * * 1"],
+  "enabledManagers": ["nuget", "dockerfile", "github-actions", "custom.regex"],
+  "ignorePaths": ["local/**", "service/Dockerfile.debug"],
+  "labels": ["dependencies"],
+  "semanticCommits": "enabled",
+  "semanticCommitScope": "deps",
+  "automergeStrategy": "squash",
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 10,
+  "minimumReleaseAge": "3 days",
+  "configMigration": true,
+  "osvVulnerabilityAlerts": true,
+  "dependencyDashboard": {
+    "osvVulnerabilitySummary": "unresolved"
+  },
+  "vulnerabilityAlerts": {
+    "labels": ["dependencies", "security"]
+  },
+  "major": {
+    "dependencyDashboardApproval": true
+  },
+  "packageRules": [
+    {
+      "description": "Stay on .NET 10 (LTS). Raise this at the next LTS, .NET 12.",
+      "matchPackageNames": [
+        "Microsoft.AspNetCore.*",
+        "Microsoft.Extensions.*",
+        "mcr.microsoft.com/dotnet/*",
+        "dotnet-sdk"
+      ],
+      "allowedVersions": "/^10\\./"
+    },
+    {
+      "description": "Service dependencies. Shipped in the service image.",
+      "matchManagers": ["nuget"],
+      "matchFileNames": ["service/src/**"],
+      "groupName": "service dependencies",
+      "separateMinorPatch": true
+    },
+    {
+      "description": "Client dependencies. Shipped in the NuGet package.",
+      "matchManagers": ["nuget"],
+      "matchFileNames": ["client/src/**"],
+      "groupName": "client dependencies",
+      "separateMinorPatch": true
+    },
+    {
+      "description": ".NET base images of the service image. Digest updates are usually CVE fixes.",
+      "matchFileNames": ["service/Dockerfile"],
+      "groupName": "base images",
+      "separateMinorPatch": true
+    },
+    {
+      "description": "The migrate image: Go builder, golang-migrate and the Alpine runtime.",
+      "matchFileNames": ["migrations/Dockerfile"],
+      "groupName": "migrate image",
+      "separateMinorPatch": true
+    },
+    {
+      "description": "Shipped: patch and digest updates are fixes, automerge them and let the weekly job release them.",
+      "matchFileNames": ["service/src/**", "client/src/**", "service/Dockerfile", "migrations/Dockerfile"],
+      "matchUpdateTypes": ["patch", "digest"],
+      "semanticCommitType": "fix",
+      "automerge": true
+    },
+    {
+      "description": "Shipped: minor updates need review and an admin release.",
+      "matchFileNames": ["service/src/**", "client/src/**", "service/Dockerfile", "migrations/Dockerfile"],
+      "matchUpdateTypes": ["minor"],
+      "semanticCommitType": "feat"
+    },
+    {
+      "description": "Shipped: major updates need review and an admin release.",
+      "matchFileNames": ["service/src/**", "client/src/**", "service/Dockerfile", "migrations/Dockerfile"],
+      "matchUpdateTypes": ["major"],
+      "commitMessagePrefix": "feat(deps)!:"
+    },
+    {
+      "description": "Test dependencies. Not shipped, never released.",
+      "matchManagers": ["nuget"],
+      "matchFileNames": ["service/test/**", "client/test/**"],
+      "groupName": "test dependencies",
+      "semanticCommitType": "chore"
+    },
+    {
+      "description": "GitHub Actions. Not shipped, never released.",
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions",
+      "semanticCommitType": "ci"
+    },
+    {
+      "description": "Not shipped: automerge everything except majors.",
+      "matchManagers": ["nuget", "github-actions"],
+      "matchFileNames": ["service/test/**", "client/test/**", ".github/**"],
+      "matchUpdateTypes": ["patch", "minor", "digest"],
+      "automerge": true
+    },
+    {
+      "description": "Pinning to a digest changes nothing that ships. One PR, reviewed by a person.",
+      "matchUpdateTypes": ["pin", "pinDigest"],
+      "groupName": "pin dependencies",
+      "semanticCommitType": "chore",
+      "automerge": false
+    },
+    {
+      "description": "Our own packages: no waiting period.",
+      "matchPackageNames": ["Intropy.*"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Image digests have no reliable release timestamp. Do not hold them back.",
+      "matchManagers": ["dockerfile"],
+      "minimumReleaseAge": null
+    }
   ]
 }
