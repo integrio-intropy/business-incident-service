@@ -105,26 +105,29 @@ The default Postgres connection string in `service/src/appsettings.json` uses `P
 - It updates NuGet packages, the base images of both images, the `golang-migrate` version in `migrations/Dockerfile` and GitHub Actions. Images and actions are pinned by digest. It does not touch `local/`, `service/Dockerfile.debug` or Trivy.
 - It stays on .NET 10 (LTS).
 - A new version must be at least 3 days old. Our own `Intropy.*` packages, base images and security fixes do not wait.
-- Security fixes skip the schedule and get the `security` label.
+- Security fixes skip the schedule, come as one `vulnerable dependencies` PR and get the `security` label.
 
-Updates are grouped, and the commit type says whether the update ships:
+Updates are grouped. The commit type says whether the update ships, not how big it is: a new dependency version is a fix for us, not a feature. So every update that ships is `fix(deps)`.
 
 | Group | Patch and digest | Minor | Major |
 |---|---|---|---|
-| Service (`service/src/`) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
-| Client (`client/src/`) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
-| Base images (`service/Dockerfile`) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
-| Migrate image (`migrations/Dockerfile`: Go, `golang-migrate`, Alpine) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
+| Service (`service/src/`) | `fix(deps)`, automerged | `fix(deps)`, review | `fix(deps)`, review |
+| Client (`client/src/`) | `fix(deps)`, automerged | `fix(deps)`, review | `fix(deps)!`, review |
+| Base images (`service/Dockerfile`) | `fix(deps)`, automerged | `fix(deps)`, review | `fix(deps)`, review |
+| Migrate image (`migrations/Dockerfile`: Go, `golang-migrate`, Alpine) | `fix(deps)`, automerged | `fix(deps)`, review | `fix(deps)`, review |
+| Security fixes (any package) | `fix(deps)`, review | `fix(deps)`, review | `fix(deps)`, review |
 | Test dependencies | `chore(deps)`, automerged | `chore(deps)`, automerged | `chore(deps)`, review |
 | GitHub Actions | `ci(deps)`, automerged | `ci(deps)`, automerged | `ci(deps)`, review |
 
 Major updates get a PR only after someone ticks them in the Dependency Dashboard issue. Automerge waits for the required checks on `main`.
 
-Keep the PR title when you merge a Renovate PR. The [automatic patch release](#automatic-patch-releases) reads it.
+A major update of a client dependency is `fix(deps)!`: apps that use the client get that new major too, so it is a breaking change for them. It is not released automatically. An admin releases a new major version.
+
+Keep the PR title when you merge a Renovate PR. The [automatic patch release](#automatic-patch-releases) reads it. If a Renovate PR needs a code change, push it to the PR branch. The release then waits for an admin, see below.
 
 ## Releasing
 
-A release starts when a version tag is pushed. Admins push tags by hand. The auto-release workflow pushes patch tags for Renovate fixes, see [Automatic patch releases](#automatic-patch-releases).
+A release starts when a version tag is pushed. Admins push tags by hand. The auto-release workflow pushes patch tags for Renovate updates, see [Automatic patch releases](#automatic-patch-releases).
 
 To release by hand (admins only):
 
@@ -173,13 +176,17 @@ If it stops after step 4, some packages were already published. Release the next
 
 ### Automatic patch releases
 
-The auto-release workflow runs every Monday at 09:00 UTC, after Renovate's automerges. It looks at every commit on `main` since the last stable tag (`vX.Y.Z`; release candidates do not count) and decides:
+The auto-release workflow runs every Monday at 09:00 UTC, after Renovate's automerges. It looks at every commit on `main` since the last stable tag (`vX.Y.Z`; release candidates do not count).
+
+Renovate's updates are released automatically. Our own changes are not: an admin releases them by hand. A Renovate update counts as verified once it is on `main`: patches passed CI and were automerged, and minor, major and security updates were also reviewed by the person who merged them.
 
 | Commits since the last release | Result |
 |---|---|
-| All by Renovate, all `fix(deps)`, `chore(deps)` or `ci(deps)`, at least one `fix(deps)` | Tags the next patch version. The release workflow does the rest. |
+| All by Renovate, at least one `fix(deps)` | Tags the next patch version. The release workflow does the rest. |
 | All by Renovate, only `chore(deps)` and `ci(deps)` | Nothing. Nothing that ships has changed. |
-| Anything else, for example a commit by a person or a `feat(deps)` update | Nothing is tagged. If Renovate updates that ship are waiting, it opens a `release-needed` issue (or updates the open one). An admin releases by hand. |
+| At least one of our own commits, a `fix(deps)!` client major, or a Renovate PR that someone pushed a change to | Nothing is tagged. If Renovate updates that ship are waiting, it opens a `release-needed` issue (or updates the open one) and assigns the people in `RELEASE_ASSIGNEES`. An admin releases by hand. |
+
+A commit counts as Renovate's when its author is `renovate[bot]`, its type is `fix(deps)`, `chore(deps)` or `ci(deps)`, and it has no `Co-authored-by` line for a person. When a person pushes to a Renovate PR, GitHub adds that line on squash merge. Pressing **Update branch** on a Renovate PR adds it too. Let Renovate rebase its own PRs instead.
 
 The job summary of each run lists the commits and the decision. To check by hand, run the workflow from the Actions tab. It runs as a dry run unless you untick **dry-run**.
 
@@ -189,6 +196,7 @@ The workflow needs:
 |---|---|---|
 | `RELEASE_APP_CLIENT_ID` | Variable | Client ID of the release GitHub App |
 | `RELEASE_APP_PRIVATE_KEY` | Secret in the `release` environment | Private key of the release GitHub App |
+| `RELEASE_ASSIGNEES` | Variable (optional) | Comma-separated GitHub user names to assign to the `release-needed` issue, for example `alice,bob` |
 | `BOT_AUTHORS` | Variable (optional) | Extended regex of bot author names. Default `renovate\[bot\]`. |
 
 The `release` environment only allows the `main` branch and `v*` tags. A workflow on any other branch cannot read its secrets.
