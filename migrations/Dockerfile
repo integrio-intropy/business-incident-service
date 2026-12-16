@@ -1,3 +1,4 @@
+# renovate: datasource=github-releases depName=golang-migrate/migrate
 ARG GOLANG_MIGRATE_VERSION=v4.20.1
 
 # migrate is built from source with only the Postgres driver (postgres://,
@@ -10,9 +11,9 @@ RUN CGO_ENABLED=0 go install -trimpath \
       -tags postgres \
       github.com/golang-migrate/migrate/v4/cmd/migrate@${GOLANG_MIGRATE_VERSION}
 
-FROM alpine:3.24
+FROM alpine:3.24.4
 
-# apk upgrade picks up security fixes released after the alpine:3.24 image was built.
+# apk upgrade picks up security fixes released after the alpine image was built.
 RUN apk upgrade --no-cache && apk add --no-cache wget
 
 COPY --from=migrate /go/bin/migrate /usr/local/bin/migrate
