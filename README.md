@@ -10,7 +10,8 @@ This repository contains:
 - **`migrations/`** — Database migrations, applied by the migrate image as an init container before the service starts.
 - **`local/`** — Docker Compose stack for running the service locally.
 - **`api/openapi.yaml`** — OpenAPI specification for the service.
-- **`.github/`** — CI and release workflows, and the shared CVE scan.
+- **`.github/`** — CI, release and auto-release workflows, and the shared CVE scan.
+- **`renovate.json`** — Renovate configuration for dependency updates.
 - **`AGENTS.md`** — Guide for coding agents (`CLAUDE.md` points to it).
 
 ## Client usage
@@ -96,9 +97,36 @@ This starts the service, Dapr sidecar, RabbitMQ, PostgreSQL, migrations, and an 
 
 The default Postgres connection string in `service/src/appsettings.json` uses `Password=password` for local development only. Override `ConnectionStrings__Postgres` in production deployments.
 
+## Dependency updates
+
+[Renovate](https://docs.renovatebot.com) (the Mend-hosted app) keeps dependencies up to date. The configuration is in [`renovate.json`](renovate.json).
+
+- It runs on Monday mornings (Europe/Stockholm) and only targets `main`.
+- It updates NuGet packages, the base images of both images, the `golang-migrate` version in `migrations/Dockerfile` and GitHub Actions. Images and actions are pinned by digest. It does not touch `local/`, `service/Dockerfile.debug` or Trivy.
+- It stays on .NET 10 (LTS).
+- A new version must be at least 3 days old. Our own `Intropy.*` packages, base images and security fixes do not wait.
+- Security fixes skip the schedule and get the `security` label.
+
+Updates are grouped, and the commit type says whether the update ships:
+
+| Group | Patch and digest | Minor | Major |
+|---|---|---|---|
+| Service (`service/src/`) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
+| Client (`client/src/`) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
+| Base images (`service/Dockerfile`) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
+| Migrate image (`migrations/Dockerfile`: Go, `golang-migrate`, Alpine) | `fix(deps)`, automerged | `feat(deps)`, review | `feat(deps)!`, review |
+| Test dependencies | `chore(deps)`, automerged | `chore(deps)`, automerged | `chore(deps)`, review |
+| GitHub Actions | `ci(deps)`, automerged | `ci(deps)`, automerged | `ci(deps)`, review |
+
+Major updates get a PR only after someone ticks them in the Dependency Dashboard issue. Automerge waits for the required checks on `main`.
+
+Keep the PR title when you merge a Renovate PR. The [automatic patch release](#automatic-patch-releases) reads it.
+
 ## Releasing
 
-Only admins can release. A release starts when an admin pushes a version tag:
+A release starts when a version tag is pushed. Admins push tags by hand. The auto-release workflow pushes patch tags for Renovate fixes, see [Automatic patch releases](#automatic-patch-releases).
+
+To release by hand (admins only):
 
 ```bash
 git checkout main && git pull
@@ -121,7 +149,7 @@ The release workflow runs these steps in order. Each step runs only if the one b
    - `harbor.intropy.io/platform/business-incident-service-migrate`
 5. **Push the Helm chart** to `oci://harbor.intropy.io/platform-charts`. The chart uses the version for both images, so both must be pushed first.
 6. **Push the NuGet package** to nuget.org.
-7. **Create the GitHub release** with generated release notes. Release candidates are marked as pre-releases.
+7. **Create the GitHub release** with generated release notes. Release candidates are marked as pre-releases. A final release also closes the open `release-needed` issue.
 
 Nothing is published until both scans have passed. The images pushed in step 4 are the images scanned in step 3.
 
@@ -142,6 +170,30 @@ If the release stops before step 4, nothing has been published. Only the tag exi
   ```
 
 If it stops after step 4, some packages were already published. Release the next patch version instead of reusing the tag.
+
+### Automatic patch releases
+
+The auto-release workflow runs every Monday at 09:00 UTC, after Renovate's automerges. It looks at every commit on `main` since the last stable tag (`vX.Y.Z`; release candidates do not count) and decides:
+
+| Commits since the last release | Result |
+|---|---|
+| All by Renovate, all `fix(deps)`, `chore(deps)` or `ci(deps)`, at least one `fix(deps)` | Tags the next patch version. The release workflow does the rest. |
+| All by Renovate, only `chore(deps)` and `ci(deps)` | Nothing. Nothing that ships has changed. |
+| Anything else, for example a commit by a person or a `feat(deps)` update | Nothing is tagged. If Renovate updates that ship are waiting, it opens a `release-needed` issue (or updates the open one). An admin releases by hand. |
+
+The job summary of each run lists the commits and the decision. To check by hand, run the workflow from the Actions tab. It runs as a dry run unless you untick **dry-run**.
+
+The workflow needs:
+
+| Name | Kind | Value |
+|---|---|---|
+| `RELEASE_APP_CLIENT_ID` | Variable | Client ID of the release GitHub App |
+| `RELEASE_APP_PRIVATE_KEY` | Secret in the `release` environment | Private key of the release GitHub App |
+| `BOT_AUTHORS` | Variable (optional) | Extended regex of bot author names. Default `renovate\[bot\]`. |
+
+The `release` environment only allows the `main` branch and `v*` tags. A workflow on any other branch cannot read its secrets.
+
+The release app has only **Contents: write** and is a bypass actor on the `tags` ruleset. Tags pushed with the workflow's own `GITHUB_TOKEN` would not start the release workflow.
 
 ## Vulnerability scanning
 
