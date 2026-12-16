@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Weekly dependency updates. The commit type of each update decides whether the weekly auto-release may ship it: fix(deps) ships, chore(deps) and ci(deps) do not block, anything else needs an admin.",
+  "description": "Weekly dependency updates. Every update that ships is fix(deps), whatever its size: it is a fix for us, not a feature. chore(deps) and ci(deps) do not ship. The weekly auto-release ships Renovate's commits on main, automerged or merged by a person.",
   "extends": [
     "config:recommended",
     "docker:pinDigests",
@@ -24,6 +24,10 @@
     "osvVulnerabilitySummary": "unresolved"
   },
   "vulnerabilityAlerts": {
+    "description": "All open security fixes in one PR, reviewed by a person. It ships, so it is fix(deps) even if it only touches tests or tools.",
+    "groupName": "vulnerable dependencies",
+    "semanticCommitType": "fix",
+    "automerge": false,
     "labels": ["dependencies", "security"]
   },
   "major": {
@@ -74,16 +78,17 @@
       "automerge": true
     },
     {
-      "description": "Shipped: minor updates need review and an admin release.",
+      "description": "Shipped: minor and major updates need review. Once merged, the weekly job releases them. Majors also need Dependency Dashboard approval.",
       "matchFileNames": ["service/src/**", "client/src/**", "service/Dockerfile", "migrations/Dockerfile"],
-      "matchUpdateTypes": ["minor"],
-      "semanticCommitType": "feat"
+      "matchUpdateTypes": ["minor", "major"],
+      "semanticCommitType": "fix"
     },
     {
-      "description": "Shipped: major updates need review and an admin release.",
-      "matchFileNames": ["service/src/**", "client/src/**", "service/Dockerfile", "migrations/Dockerfile"],
+      "description": "A major in the client's dependencies is a breaking change for the apps that use the client. Marked breaking, so an admin releases a new major of the client.",
+      "matchManagers": ["nuget"],
+      "matchFileNames": ["client/src/**"],
       "matchUpdateTypes": ["major"],
-      "commitMessagePrefix": "feat(deps)!:"
+      "commitMessagePrefix": "fix(deps)!:"
     },
     {
       "description": "Test dependencies. Not shipped, never released.",
