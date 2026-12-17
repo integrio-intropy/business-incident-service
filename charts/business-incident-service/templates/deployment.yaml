@@ -94,10 +94,27 @@ spec:
               value: {{ .Values.dapr.internalPubSub.name | quote }}
             - name: DaprComponentsConfig__InternalTopicName
               value: {{ .Values.dapr.internalPubSub.topicName | quote }}
+            - name: Subscriber__Type
+              value: {{ include "business-incident-service.subscriber" . | quote }}
+            {{- if eq (include "business-incident-service.subscriber" .) "notifications" }}
             - name: DaprComponentsConfig__NotificationPubSubName
               value: {{ .Values.dapr.notificationPubSub.name | quote }}
             - name: DaprComponentsConfig__NotificationTopicName
               value: {{ .Values.dapr.notificationPubSub.topicName | quote }}
+            {{- else }}
+            - name: Subscriber__Webhook__Url
+              value: {{ required "webhook.url is required when subscriber is webhook" .Values.webhook.url | quote }}
+            {{- if .Values.webhook.existingSecret.name }}
+            - name: Subscriber__Webhook__Secret
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.webhook.existingSecret.name }}
+                  key: {{ .Values.webhook.existingSecret.key }}
+            {{- else }}
+            - name: Subscriber__Webhook__Secret
+              value: {{ required "webhook.secret or webhook.existingSecret is required when subscriber is webhook" .Values.webhook.secret | quote }}
+            {{- end }}
+            {{- end }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.otlp.endpoint | quote }}
           ports:

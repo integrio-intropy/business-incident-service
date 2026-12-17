@@ -2,11 +2,13 @@ using System.Net;
 using Intropy.BusinessIncidentService.Configuration;
 using Intropy.BusinessIncidentService.Database;
 using Intropy.BusinessIncidentService.Endpoints;
+using Intropy.BusinessIncidentService.Outbox;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace Intropy.BusinessIncidentService.Test.Endpoints;
 
@@ -30,6 +32,8 @@ public class EndpointPortTests : IAsyncLifetime
         // resolved: the middleware below stops the pipeline once routing has picked an endpoint.
         builder.Services.AddSingleton<IncidentRepository>();
         builder.Services.AddDaprClient();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(Substitute.For<IOutboxPublisher>());
 
         _app = builder.Build();
         _app.UseRouting();

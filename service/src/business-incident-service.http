@@ -11,7 +11,7 @@ Content-Type: application/json; charset=utf-8
 {
   "specversion": "1.0",
   "type": "io.intropy.business_incident.triggered",
-  "source": "urn:maxbo:customers-mdc-extractors-fno",
+  "source": "urn:entrovia:order-importer",
   "subject": "123",
   "id": "lk234klj234jkl234",
   "time": "2026-03-24T00:00:00.001Z",
@@ -43,7 +43,7 @@ Content-Type: application/json; charset=utf-8
 {
   "specversion": "1.0",
   "type": "io.intropy.business_incident.resolved",
-  "source": "urn:maxbo:customers-mdc-extractors-fno",
+  "source": "urn:entrovia:order-importer",
   "subject": "123",
   "id": "lk234klj234jkl234",
   "time": "2026-03-24T01:00:00.001Z",
